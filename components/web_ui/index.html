@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Termostato</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0 auto;padding:16px;max-width:480px}
+h1{font-size:1.2rem;margin:0 0 12px}
+.card{background:#1c1c1e;border-radius:12px;padding:16px;margin-bottom:12px}
+.big{font-size:3rem;font-weight:600}
+.row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #2a2a2c}
+.row:last-child{border-bottom:0}
+.ok{color:#4cd964}.no{color:#ff6b6b}
+.alarm{background:#5a1212;color:#fff;border-radius:12px;padding:12px;margin-bottom:12px;display:none;font-weight:600}
+small{color:#888}
+</style>
+</head>
+<body>
+<h1>Termostato ESP32</h1>
+<div id="alarm" class="alarm">&#9888; SENSORE GUASTO: caldaia spenta</div>
+<div class="card">
+  <div class="big" id="temp">--</div>
+  <div>Umidit&agrave; <span id="hum">--</span></div>
+</div>
+<div class="card">
+  <div class="row"><span>Target</span><span id="target">--</span></div>
+  <div class="row"><span>Modo</span><span id="mode">--</span></div>
+  <div class="row"><span>Caldaia</span><span id="heat">--</span></div>
+  <div class="row"><span>WiFi</span><span id="wifi">--</span></div>
+  <div class="row"><span>MQTT</span><span id="mqtt">--</span></div>
+  <div class="row"><span>Acceso da</span><span id="up">--</span></div>
+</div>
+<small id="upd">in attesa dei dati...</small>
+<script>
+function $(i){return document.getElementById(i)}
+function flag(el,v,t,f){el.textContent=v?t:f;el.className=v?"ok":"no"}
+function dur(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+"g ":"")+h+"h "+m+"m"}
+async function tick(){
+  try{
+    const r=await fetch("/api/status",{cache:"no-store"});
+    if(!r.ok){throw new Error(r.status)}
+    const s=await r.json();
+    $("temp").textContent=(s.temp===null)?"-- \u00b0C":s.temp.toFixed(1)+" \u00b0C";
+    $("hum").textContent=(s.hum===null)?"--":s.hum+"%";
+    $("target").textContent=s.target.toFixed(1)+" \u00b0C";
+    $("mode").textContent=s.mode;
+    flag($("heat"),s.heating,"ACCESA","spenta");
+    $("heat").className=s.heating?"no":"ok";
+    flag($("wifi"),s.wifi,"ok ("+s.rssi+" dBm, "+s.ip+")","assente");
+    flag($("mqtt"),s.mqtt,"ok","assente");
+    $("up").textContent=dur(s.uptime);
+    $("alarm").style.display=s.fault?"block":"none";
+    $("upd").textContent="aggiornato alle "+new Date().toLocaleTimeString("it-IT");
+  }catch(e){
+    $("upd").textContent="connessione persa, riprovo...";
+  }
+}
+tick();
+setInterval(tick,3000);
+</script>
+</body>
+</html>
