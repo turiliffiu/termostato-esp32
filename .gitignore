@@ -1,0 +1,19 @@
+# Ambiente Python ESP-IDF (locale, non si committa)
+env/
+
+# Build e configurazione generata
+build/
+sdkconfig
+sdkconfig.old
+
+# Credenziali: mai nel repository
+sdkconfig.credentials
+include/config.h
+
+# Componenti scaricati dal component manager
+managed_components/
+dependencies.lock
+
+# Editor
+.vscode/
+*.swp
