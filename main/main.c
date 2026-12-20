@@ -13,6 +13,8 @@
 #include "relay.h"
 #include "thermostat.h"
 #include "thermostat_nvs.h"
+#include "wifi_manager.h"
+#include "config.h"
 
 #define I2C_SDA_GPIO      8
 #define I2C_SCL_GPIO      9
@@ -138,10 +140,20 @@ void app_main(void)
 
     xTaskCreate(control_task, "control", 4096, NULL, 6, NULL);
 
+    /* Il WiFi parte dopo il controllo e non lo puo' bloccare. */
+    wifi_manager_start(CFG_WIFI_SSID, CFG_WIFI_PASSWORD);
+
     /* Interfaccia: qui il display puo' fallire senza toccare il controllo. */
     bool disp_ok = true;
+    int sec = 0;
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+        if (++sec % 10 == 0) {
+            char ip[16];
+            wifi_manager_get_ip(ip, sizeof ip);
+            ESP_LOGI(TAG, "wifi=%s ip=%s rssi=%d",
+                     wifi_manager_is_connected() ? "ok" : "NO", ip, wifi_manager_rssi());
+        }
         if (!have_display) {
             continue;
         }

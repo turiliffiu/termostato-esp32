@@ -1,0 +1,11 @@
+// Copiare in include/config.h e compilare con i valori reali.
+// include/config.h e' ignorato da git: NON committarlo.
+#pragma once
+
+#define CFG_WIFI_SSID        "NOME_RETE_2G4"
+#define CFG_WIFI_PASSWORD    "PASSWORD_WIFI"
+
+#define CFG_MQTT_HOST        "192.168.1.162"
+#define CFG_MQTT_PORT        1883
+#define CFG_MQTT_USER        "UTENTE_MQTT"
+#define CFG_MQTT_PASSWORD    "PASSWORD_MQTT"
