@@ -1,3 +1,3 @@
 idf_component_register(SRCS "main.c"
                        INCLUDE_DIRS "."
-                       REQUIRES driver aht10 display)
+                       REQUIRES driver esp_timer esp_system nvs_flash aht10 display relay thermostat)
