@@ -20,6 +20,8 @@ static lv_obj_t *s_lbl_relay;
 static lv_obj_t *s_lbl_temp;
 static lv_obj_t *s_lbl_hum;
 static lv_obj_t *s_lbl_target;
+static lv_obj_t *s_lbl_alarm;
+static lv_obj_t *s_lbl_net;
 
 static lv_obj_t *make_label(lv_obj_t *scr, const lv_font_t *font,
                             lv_align_t align, int x, int y)
@@ -85,6 +87,8 @@ esp_err_t display_init(i2c_master_bus_handle_t bus)
         s_lbl_temp   = make_label(scr, &lv_font_unscii_16, LV_ALIGN_TOP_LEFT,     0, 16);
         s_lbl_hum    = make_label(scr, &lv_font_unscii_8,  LV_ALIGN_TOP_RIGHT,    0, 20);
         s_lbl_target = make_label(scr, &lv_font_unscii_8,  LV_ALIGN_BOTTOM_LEFT,  0,  0);
+        s_lbl_alarm  = make_label(scr, &lv_font_unscii_8,  LV_ALIGN_TOP_LEFT,     0, 34);
+        s_lbl_net    = make_label(scr, &lv_font_unscii_8,  LV_ALIGN_TOP_LEFT,     0, 44);
         lvgl_port_unlock();
     }
     ESP_LOGI(TAG, "display pronto");
@@ -104,10 +108,20 @@ bool display_update(const display_data_t *d)
     }
     lv_label_set_text(s_lbl_mode, d->mode ? d->mode : "");
     lv_label_set_text(s_lbl_relay, d->relay_on ? "CALD ON" : "CALD OFF");
-    snprintf(buf, sizeof(buf), "%.1f C", d->temp_c);
-    lv_label_set_text(s_lbl_temp, buf);
-    snprintf(buf, sizeof(buf), "%.0f%%", d->hum_pct);
-    lv_label_set_text(s_lbl_hum, buf);
+    if (d->sensor_fault) {
+        lv_label_set_text(s_lbl_temp, "--.- C");
+        lv_label_set_text(s_lbl_hum, "--%");
+        lv_label_set_text(s_lbl_alarm, "! SENSORE GUASTO");
+    } else {
+        snprintf(buf, sizeof(buf), "%.1f C", d->temp_c);
+        lv_label_set_text(s_lbl_temp, buf);
+        snprintf(buf, sizeof(buf), "%.0f%%", d->hum_pct);
+        lv_label_set_text(s_lbl_hum, buf);
+        lv_label_set_text(s_lbl_alarm, "");
+    }
+    snprintf(buf, sizeof(buf), "WiFi:%s MQTT:%s",
+             d->wifi_ok ? "ok" : "NO", d->mqtt_ok ? "ok" : "NO");
+    lv_label_set_text(s_lbl_net, buf);
     snprintf(buf, sizeof(buf), "Target %.1f C", d->target_c);
     lv_label_set_text(s_lbl_target, buf);
     lvgl_port_unlock();
