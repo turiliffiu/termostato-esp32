@@ -12,3 +12,6 @@
 
 /* Password iniziale della pagina web (utente: admin), minimo 8 caratteri. */
 #define CFG_ADMIN_PASSWORD "CAMBIAMI_PASSWORD_ADMIN"
+
+/* Password della rete di recupero "Termostato-Setup" (minimo 8 caratteri). */
+#define CFG_AP_PASSWORD "CAMBIAMI_PASSWORD_RECUPERO"
