@@ -47,6 +47,8 @@ static aht10_t s_sensor;
 static display_data_t s_snap;
 static portMUX_TYPE s_snap_lock = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t s_cmd_queue;
+static QueueHandle_t s_web_cfg_queue;   /* configurazioni complete dalla pagina web */
+static thermo_config_t s_cfg_snap;      /* copia di s_thermo.cfg per il server web (protetta da s_snap_lock) */
 static int64_t s_save_at_ms;           /* 0 = niente da salvare */
 
 static int64_t now_ms(void)
@@ -102,6 +104,21 @@ static void apply_command(const mqtt_ha_cmd_t *c)
     s_save_at_ms = now_ms() + NVS_SAVE_DELAY_MS;
     ESP_LOGI(TAG, "comando applicato: abilitato=%d modo=%d target=%.1f",
              (int)n.enabled, (int)n.mode, (double)thermo_target(&s_thermo));
+}
+
+/* Applica una configurazione completa arrivata dalla pagina web. Il server l'ha già controllata,
+ * ma si ricontrolla qui: se la sanificazione la modifica, viene rifiutata. */
+static void apply_web_config(const thermo_config_t *w)
+{
+    thermo_config_t check = *w;
+    if (thermo_config_sanitize(&check)) {
+        ESP_LOGW(TAG, "configurazione web fuori limite, ignorata");
+        return;
+    }
+    s_thermo.cfg = *w;
+    s_save_at_ms = now_ms() + NVS_SAVE_DELAY_MS;
+    ESP_LOGI(TAG, "configurazione da pagina web applicata: abilitato=%d modo=%d target=%.1f",
+             (int)w->enabled, (int)w->mode, (double)thermo_target(&s_thermo));
 }
 
 static void control_task(void *arg)
@@ -168,6 +185,7 @@ static void control_task(void *arg)
         };
         taskENTER_CRITICAL(&s_snap_lock);
         s_snap = d;
+        s_cfg_snap = s_thermo.cfg;
         taskEXIT_CRITICAL(&s_snap_lock);
 
         mqtt_ha_state_t ms = {
@@ -187,6 +205,10 @@ static void control_task(void *arg)
         mqtt_ha_cmd_t cmd;
         if (xQueueReceive(s_cmd_queue, &cmd, pdMS_TO_TICKS(CONTROL_PERIOD_MS)) == pdTRUE) {
             apply_command(&cmd);
+        }
+        thermo_config_t wc;
+        if (xQueueReceive(s_web_cfg_queue, &wc, 0) == pdTRUE) {
+            apply_web_config(&wc);
         }
 
         if (s_save_at_ms != 0 && now_ms() >= s_save_at_ms) {
@@ -216,6 +238,20 @@ static void web_status_cb(web_status_t *o)
     o->ip[0] = '\0';
     wifi_manager_get_ip(o->ip, sizeof o->ip);
     o->uptime_s = (uint32_t)(now_ms() / 1000);
+}
+
+/* Pagina web: copia della configurazione attuale. */
+static void web_cfg_get_cb(thermo_config_t *o)
+{
+    taskENTER_CRITICAL(&s_snap_lock);
+    *o = s_cfg_snap;
+    taskEXIT_CRITICAL(&s_snap_lock);
+}
+
+/* Pagina web: accoda la nuova configurazione (il controllo la applica entro pochi secondi). */
+static bool web_cfg_set_cb(const thermo_config_t *n)
+{
+    return xQueueSend(s_web_cfg_queue, n, 0) == pdTRUE;
 }
 
 void app_main(void)
@@ -250,9 +286,12 @@ void app_main(void)
 
     thermo_init(&s_thermo, now_ms());
     ESP_ERROR_CHECK(thermo_nvs_load(&s_thermo.cfg));
+    s_cfg_snap = s_thermo.cfg;
 
     s_cmd_queue = xQueueCreate(8, sizeof(mqtt_ha_cmd_t));
     configASSERT(s_cmd_queue != NULL);
+    s_web_cfg_queue = xQueueCreate(2, sizeof(thermo_config_t));
+    configASSERT(s_web_cfg_queue != NULL);
     xTaskCreate(control_task, "control", 6144, NULL, 6, NULL);
 
     /* Rete e MQTT partono dopo il controllo e non lo possono bloccare. */
@@ -296,7 +335,7 @@ void app_main(void)
 
     wifi_manager_start(net.wifi_ssid, net.wifi_pass);
     mqtt_ha_start(net.mqtt_host, net.mqtt_port, net.mqtt_user, net.mqtt_pass, s_cmd_queue);
-    esp_err_t web_err = web_ui_start(WEB_UI_DEFAULT_PORT, CFG_ADMIN_PASSWORD, web_status_cb);
+    esp_err_t web_err = web_ui_start(WEB_UI_DEFAULT_PORT, CFG_ADMIN_PASSWORD, web_status_cb, web_cfg_get_cb, web_cfg_set_cb);
     ESP_LOGI(TAG, "pagina web %s", web_err == ESP_OK ? "attiva" : "NON avviata");
 
     /* Interfaccia: qui il display puo' fallire senza toccare il controllo. */
