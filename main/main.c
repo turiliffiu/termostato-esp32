@@ -335,6 +335,7 @@ void app_main(void)
 
     wifi_manager_start(net.wifi_ssid, net.wifi_pass, CFG_AP_PASSWORD);
     mqtt_ha_start(net.mqtt_host, net.mqtt_port, net.mqtt_user, net.mqtt_pass, s_cmd_queue);
+    web_ui_set_net(&net, net_from_nvs);
     esp_err_t web_err = web_ui_start(WEB_UI_DEFAULT_PORT, CFG_ADMIN_PASSWORD, web_status_cb, web_cfg_get_cb, web_cfg_set_cb);
     ESP_LOGI(TAG, "pagina web %s", web_err == ESP_OK ? "attiva" : "NON avviata");
 

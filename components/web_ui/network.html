@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rete e MQTT</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0 auto;padding:16px;max-width:480px}
+h1{font-size:1.2rem;margin:0 0 12px}
+.card{background:#1c1c1e;border-radius:12px;padding:16px;margin-bottom:12px}
+label{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #2a2a2c}
+label:last-child{border-bottom:0}
+input{background:#2a2a2c;color:#eee;border:1px solid #3a3a3c;border-radius:8px;padding:8px;font-size:1rem;width:190px}
+button{width:100%;background:#0a84ff;color:#fff;border:0;border-radius:12px;padding:14px;font-size:1rem;font-weight:600;margin-bottom:12px}
+button.sec{background:#3a3a3c}
+button:disabled{opacity:.5}
+a{color:#6cb4ff}
+small{color:#888}
+#msg{margin:12px 0;min-height:1.4em}
+.ok{color:#4cd964}.no{color:#ff6b6b}
+</style>
+</head>
+<body>
+<h1>Rete e broker MQTT</h1>
+<p><a href="/settings">&larr; Impostazioni</a></p>
+<div class="card">
+  <label>Rete WiFi (SSID)<input id="ssid" maxlength="32" autocomplete="off"></label>
+  <label>Password WiFi<input id="wifi_pass" type="password" maxlength="64" autocomplete="new-password" placeholder="invariata se vuota"></label>
+  <label>Broker MQTT<input id="mqtt_host" maxlength="63" autocomplete="off"></label>
+  <label>Porta<input id="mqtt_port" type="number" min="1" max="65535"></label>
+  <label>Utente MQTT<input id="mqtt_user" maxlength="32" autocomplete="off"></label>
+  <label>Password MQTT<input id="mqtt_pass" type="password" maxlength="64" autocomplete="new-password" placeholder="invariata se vuota"></label>
+</div>
+<button id="save">Salva e riavvia</button>
+<div id="msg"></div>
+<small id="src"></small>
+<hr style="border-color:#2a2a2c;margin:16px 0">
+<button id="reset" class="sec">Ripristina i valori di config.h</button>
+<small>Se la nuova rete non funziona, dopo 60 secondi compare la rete Termostato-Setup: collegati e apri http://192.168.4.1:8080/network</small>
+<script>
+function $(i){return document.getElementById(i)}
+function say(t,ok){var m=$("msg");m.textContent=t;m.className=ok?"ok":"no"}
+async function load(){
+  try{
+    const r=await fetch("/api/network",{cache:"no-store"});
+    if(!r.ok){throw new Error(r.status)}
+    const n=await r.json();
+    $("ssid").value=n.ssid;
+    $("mqtt_host").value=n.mqtt_host;
+    $("mqtt_port").value=n.mqtt_port;
+    $("mqtt_user").value=n.mqtt_user;
+    $("src").textContent=n.from_nvs?"Valori salvati sulla scheda.":"Valori iniziali di config.h (nulla salvato sulla scheda).";
+  }catch(e){say("impossibile leggere i valori",false)}
+}
+async function post(url,body){
+  const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j=await r.json().catch(function(){return {}});
+  return {r:r,j:j};
+}
+function waitBack(){
+  var n=0;
+  var t=setInterval(async function(){
+    n++;
+    try{
+      const r=await fetch("/api/status",{cache:"no-store"});
+      if(r.ok){clearInterval(t);location.href="/";return}
+    }catch(e){}
+    if(n>=15){clearInterval(t);say("Scheda non raggiungibile a questo indirizzo. Se la rete era sbagliata, dopo 60 secondi cerca Termostato-Setup e apri http://192.168.4.1:8080/network",false)}
+  },3000);
+}
+async function save(){
+  if(!confirm("La scheda si riavvia e usa i nuovi valori. Continuare?")){return}
+  var b=$("save");b.disabled=true;
+  try{
+    const x=await post("/api/network",{
+      ssid:$("ssid").value,
+      wifi_pass:$("wifi_pass").value,
+      mqtt_host:$("mqtt_host").value.trim(),
+      mqtt_port:parseInt($("mqtt_port").value,10),
+      mqtt_user:$("mqtt_user").value,
+      mqtt_pass:$("mqtt_pass").value
+    });
+    if(x.r.ok&&x.j.ok){say("Salvato. Riavvio in corso...",true);setTimeout(waitBack,8000);return}
+    say(x.j.error||("errore "+x.r.status),false);
+  }catch(e){say("connessione persa",false)}
+  b.disabled=false;
+}
+async function reset(){
+  if(!confirm("Cancella i valori salvati e torna a quelli di config.h. La scheda si riavvia. Continuare?")){return}
+  try{
+    const x=await post("/api/network/reset",{confirm:true});
+    if(x.r.ok&&x.j.ok){say("Ripristinato. Riavvio in corso...",true);setTimeout(waitBack,8000);return}
+    say(x.j.error||("errore "+x.r.status),false);
+  }catch(e){say("connessione persa",false)}
+}
+$("save").addEventListener("click",save);
+$("reset").addEventListener("click",reset);
+load();
+</script>
+</body>
+</html>
