@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "mbedtls/base64.h"
+#include "cJSON.h"
 
 static const char *TAG = "web_ui";
 
@@ -18,7 +19,12 @@ static const char *TAG = "web_ui";
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[]   asm("_binary_index_html_end");
 
+extern const char settings_html_start[] asm("_binary_settings_html_start");
+extern const char settings_html_end[]   asm("_binary_settings_html_end");
+
 static char s_pass[PASS_MAX + 1];
+static web_cfg_get_cb_t s_cfg_get_cb;
+static web_cfg_set_cb_t s_cfg_set_cb;
 static web_status_cb_t s_status_cb;
 static int s_fails;
 static int64_t s_lock_until_ms;
@@ -145,9 +151,138 @@ static esp_err_t h_status(httpd_req_t *req)
     return httpd_resp_sendstr(req, buf);
 }
 
-esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_t status_cb)
+static esp_err_t send_json(httpd_req_t *req, const char *status, const char *body)
 {
-    if (!admin_password || !status_cb ||
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, body);
+}
+
+static esp_err_t h_settings(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, settings_html_start, settings_html_end - settings_html_start - 1);
+}
+
+static esp_err_t h_cfg_get(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    thermo_config_t c;
+    s_cfg_get_cb(&c);
+    char buf[200];
+    snprintf(buf, sizeof buf,
+             "{\"comfort\":%.1f,\"eco\":%.1f,\"manual\":%.1f,\"hyst\":%.2f,"
+             "\"mode\":%d,\"enabled\":%s,\"timeout\":%lu}",
+             (double)c.comfort_c, (double)c.eco_c, (double)c.manual_c, (double)c.hysteresis_c,
+             (int)c.mode, c.enabled ? "true" : "false", (unsigned long)c.sensor_timeout_s);
+    return send_json(req, "200 OK", buf);
+}
+
+static bool get_num(const cJSON *root, const char *key, double *out)
+{
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsNumber(it) || !isfinite(it->valuedouble)) {
+        return false;
+    }
+    *out = it->valuedouble;
+    return true;
+}
+
+static void add_bad(char *err, size_t n, const char *name)
+{
+    strncat(err, " ", n - strlen(err) - 1);
+    strncat(err, name, n - strlen(err) - 1);
+}
+
+static esp_err_t h_cfg_post(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    /* Solo JSON: un form di un altro sito non può cambiare i valori. */
+    char ct[40];
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct) != ESP_OK ||
+        strncmp(ct, "application/json", 16) != 0) {
+        return send_json(req, "415 Unsupported Media Type",
+                         "{\"ok\":false,\"error\":\"serve application/json\"}");
+    }
+    if (req->content_len == 0 || req->content_len > 300) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"dimensione richiesta non valida\"}");
+    }
+    char body[301];
+    size_t got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r <= 0) {
+            return ESP_FAIL;
+        }
+        got += (size_t)r;
+    }
+    body[got] = 0;
+
+    cJSON *root = cJSON_Parse(body);
+    if (!root) {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"JSON non valido\"}");
+    }
+    double comfort, eco, manual, hyst, mode, timeout;
+    const cJSON *en = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    bool ok = get_num(root, "comfort", &comfort) && get_num(root, "eco", &eco) &&
+              get_num(root, "manual", &manual) && get_num(root, "hyst", &hyst) &&
+              get_num(root, "mode", &mode) && get_num(root, "timeout", &timeout) &&
+              cJSON_IsBool(en);
+    bool enabled = cJSON_IsTrue(en);
+    cJSON_Delete(root);
+    if (!ok) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"campi mancanti o non numerici\"}");
+    }
+    /* Limiti larghi, solo per rendere sicuri i cast: i limiti veri li applica thermo_config_sanitize. */
+    if (fabs(comfort) > 1000 || fabs(eco) > 1000 || fabs(manual) > 1000 || fabs(hyst) > 1000 ||
+        mode < 0 || mode > 2 || mode != floor(mode) ||
+        timeout < 0 || timeout > 86400 || timeout != floor(timeout)) {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"valori fuori limite\"}");
+    }
+
+    thermo_config_t n = {
+        .comfort_c = (float)comfort,
+        .eco_c = (float)eco,
+        .manual_c = (float)manual,
+        .hysteresis_c = (float)hyst,
+        .mode = (thermo_mode_t)(int)mode,
+        .enabled = enabled,
+        .sensor_timeout_s = (uint32_t)timeout,
+    };
+    thermo_config_t chk = n;
+    if (thermo_config_sanitize(&chk)) {
+        char err[96] = "valori fuori limite:";
+        if (chk.comfort_c != n.comfort_c)             add_bad(err, sizeof err, "comfort");
+        if (chk.eco_c != n.eco_c)                     add_bad(err, sizeof err, "eco");
+        if (chk.manual_c != n.manual_c)               add_bad(err, sizeof err, "manuale");
+        if (chk.hysteresis_c != n.hysteresis_c)       add_bad(err, sizeof err, "isteresi");
+        if (chk.sensor_timeout_s != n.sensor_timeout_s) add_bad(err, sizeof err, "timeout");
+        char out[160];
+        snprintf(out, sizeof out, "{\"ok\":false,\"error\":\"%s\"}", err);
+        return send_json(req, "400 Bad Request", out);
+    }
+    if (!s_cfg_set_cb(&n)) {
+        return send_json(req, "503 Service Unavailable", "{\"ok\":false,\"error\":\"occupato, riprova\"}");
+    }
+    ESP_LOGI(TAG, "nuova configurazione ricevuta dalla pagina web");
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_t status_cb,
+                       web_cfg_get_cb_t cfg_get_cb, web_cfg_set_cb_t cfg_set_cb)
+{
+    if (!admin_password || !status_cb || !cfg_get_cb || !cfg_set_cb ||
         strlen(admin_password) < PASS_MIN || strlen(admin_password) > PASS_MAX) {
         ESP_LOGE(TAG, "password amministratore assente o non valida (minimo %d caratteri): pagina web NON avviata",
                  PASS_MIN);
@@ -155,10 +290,13 @@ esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_
     }
     snprintf(s_pass, sizeof s_pass, "%s", admin_password);
     s_status_cb = status_cb;
+    s_cfg_get_cb = cfg_get_cb;
+    s_cfg_set_cb = cfg_set_cb;
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = port;
-    cfg.stack_size = 6144;
+    cfg.stack_size = 8192;
+    cfg.max_uri_handlers = 16;
     cfg.max_open_sockets = 4;
     cfg.lru_purge_enable = true;
 
@@ -174,6 +312,12 @@ esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_
     httpd_register_uri_handler(srv, &st);
     const httpd_uri_t fav = { .uri = "/favicon.ico", .method = HTTP_GET, .handler = h_favicon };
     httpd_register_uri_handler(srv, &fav);
+    const httpd_uri_t sett = { .uri = "/settings", .method = HTTP_GET, .handler = h_settings };
+    const httpd_uri_t cg = { .uri = "/api/config", .method = HTTP_GET, .handler = h_cfg_get };
+    const httpd_uri_t cp = { .uri = "/api/config", .method = HTTP_POST, .handler = h_cfg_post };
+    httpd_register_uri_handler(srv, &sett);
+    httpd_register_uri_handler(srv, &cg);
+    httpd_register_uri_handler(srv, &cp);
     ESP_LOGI(TAG, "pagina web in ascolto sulla porta %u", (unsigned)port);
     return ESP_OK;
 }

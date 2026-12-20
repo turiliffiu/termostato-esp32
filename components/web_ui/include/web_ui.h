@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "thermostat.h"
 
 #define WEB_UI_DEFAULT_PORT 8080
 
@@ -23,4 +24,10 @@ typedef struct {
 typedef void (*web_status_cb_t)(web_status_t *out);
 
 /* Avvia il server. Rifiuta password amministratore assente o più corta di 8 caratteri. */
-esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_t status_cb);
+/* Copia la configurazione attuale del termostato. Chiamata dal task del server web. */
+typedef void (*web_cfg_get_cb_t)(thermo_config_t *out);
+/* Accoda una nuova configurazione (già controllata). false = non accettata, riprovare. */
+typedef bool (*web_cfg_set_cb_t)(const thermo_config_t *cfg);
+
+esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_t status_cb,
+                       web_cfg_get_cb_t cfg_get_cb, web_cfg_set_cb_t cfg_set_cb);

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impostazioni termostato</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0 auto;padding:16px;max-width:480px}
+h1{font-size:1.2rem;margin:0 0 12px}
+.card{background:#1c1c1e;border-radius:12px;padding:16px;margin-bottom:12px}
+label{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #2a2a2c}
+label:last-child{border-bottom:0}
+input,select{background:#2a2a2c;color:#eee;border:1px solid #3a3a3c;border-radius:8px;padding:8px;font-size:1rem;width:110px;text-align:right}
+input[type=checkbox]{width:22px;height:22px}
+button{width:100%;background:#0a84ff;color:#fff;border:0;border-radius:12px;padding:14px;font-size:1rem;font-weight:600}
+button:disabled{opacity:.5}
+a{color:#6cb4ff}
+small{color:#888}
+#msg{margin:12px 0;min-height:1.4em}
+.ok{color:#4cd964}.no{color:#ff6b6b}
+</style>
+</head>
+<body>
+<h1>Impostazioni termostato</h1>
+<p><a href="/">&larr; Stato</a></p>
+<form id="f" class="card" onsubmit="return false">
+  <label>Termostato acceso<input type="checkbox" id="enabled"></label>
+  <label>Modo<select id="mode"><option value="0">COMFORT</option><option value="1">ECO</option><option value="2">MANUALE</option></select></label>
+  <label>Comfort (&deg;C)<input type="number" id="comfort" min="15" max="30" step="0.5"></label>
+  <label>Eco (&deg;C)<input type="number" id="eco" min="10" max="25" step="0.5"></label>
+  <label>Manuale (&deg;C)<input type="number" id="manual" min="5" max="30" step="0.5"></label>
+  <label>Isteresi (&deg;C)<input type="number" id="hyst" min="0.1" max="5" step="0.1"></label>
+  <label>Timeout sensore (s)<input type="number" id="timeout" min="60" max="3600" step="10"></label>
+</form>
+<button id="save">Salva</button>
+<div id="msg"></div>
+<small>I valori fuori intervallo vengono rifiutati e non cambiano nulla.</small>
+<script>
+function $(i){return document.getElementById(i)}
+function say(t,ok){var m=$("msg");m.textContent=t;m.className=ok?"ok":"no"}
+async function load(){
+  try{
+    const r=await fetch("/api/config",{cache:"no-store"});
+    if(!r.ok){throw new Error(r.status)}
+    const c=await r.json();
+    $("enabled").checked=c.enabled;
+    $("mode").value=c.mode;
+    $("comfort").value=c.comfort;
+    $("eco").value=c.eco;
+    $("manual").value=c.manual;
+    $("hyst").value=c.hyst;
+    $("timeout").value=c.timeout;
+  }catch(e){say("impossibile leggere i valori",false)}
+}
+async function save(){
+  var b=$("save");b.disabled=true;
+  var body={
+    enabled:$("enabled").checked,
+    mode:parseInt($("mode").value,10),
+    comfort:parseFloat($("comfort").value),
+    eco:parseFloat($("eco").value),
+    manual:parseFloat($("manual").value),
+    hyst:parseFloat($("hyst").value),
+    timeout:parseInt($("timeout").value,10)
+  };
+  try{
+    const r=await fetch("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const j=await r.json().catch(function(){return {}});
+    if(r.ok&&j.ok){say("Inviato: la caldaia applica i valori entro pochi secondi",true);setTimeout(load,3500)}
+    else{say(j.error||("errore "+r.status),false)}
+  }catch(e){say("connessione persa",false)}
+  b.disabled=false;
+}
+$("save").addEventListener("click",save);
+load();
+</script>
+</body>
+</html>
