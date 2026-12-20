@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include <stdlib.h>
 #include "esp_system.h"
+#include "auth_store.h"
 
 static const char *TAG = "web_ui";
 
@@ -27,6 +28,8 @@ extern const char settings_html_end[]   asm("_binary_settings_html_end");
 static char s_pass[PASS_MAX + 1];
 extern const char network_html_start[] asm("_binary_network_html_start");
 extern const char network_html_end[]   asm("_binary_network_html_end");
+extern const char password_html_start[] asm("_binary_password_html_start");
+extern const char password_html_end[]   asm("_binary_password_html_end");
 static net_settings_t s_net;
 static bool s_net_from_nvs;
 static web_cfg_get_cb_t s_cfg_get_cb;
@@ -47,6 +50,14 @@ static bool ct_equal(const char *a, const char *b)
         diff |= (unsigned char)(a[i] ^ b[i]);
     }
     return diff == 0;
+}
+
+static bool pass_ok(const char *p)
+{
+    if (auth_store_has()) {
+        return auth_store_verify(p);
+    }
+    return ct_equal(p, s_pass);   /* nessuna password in NVS: vale quella di config.h */
 }
 
 static auth_t check_auth(httpd_req_t *req)
@@ -72,7 +83,7 @@ static auth_t check_auth(httpd_req_t *req)
     }
     *colon = 0;
     bool ok_user = ct_equal((char *)dec, ADMIN_USER);
-    bool ok_pass = ct_equal(colon + 1, s_pass);
+    bool ok_pass = pass_ok(colon + 1);
     memset(dec, 0, sizeof dec);
     return (ok_user && ok_pass) ? AUTH_OK : AUTH_BAD;
 }
@@ -461,6 +472,61 @@ static esp_err_t h_net_reset(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true,\"reboot\":true}");
 }
 
+static esp_err_t h_password(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, password_html_start, (ssize_t)(password_html_end - password_html_start) - 1);
+}
+
+static esp_err_t h_pw_post(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = read_json(req, 384);
+    if (!root) {
+        return ESP_OK;
+    }
+    char cur[AUTH_PASS_MAX + 1];
+    char nw[AUTH_PASS_MAX + 1];
+    bool ok = get_str(root, "current", cur, sizeof cur) && get_str(root, "new", nw, sizeof nw);
+    cJSON_Delete(root);
+    if (!ok) {
+        memset(cur, 0, sizeof cur);
+        memset(nw, 0, sizeof nw);
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"campi mancanti o non validi\"}");
+    }
+    if (!pass_ok(cur)) {
+        memset(cur, 0, sizeof cur);
+        memset(nw, 0, sizeof nw);
+        return send_json(req, "403 Forbidden", "{\"ok\":false,\"error\":\"password attuale errata\"}");
+    }
+    if (!auth_store_pass_valid(nw)) {
+        memset(cur, 0, sizeof cur);
+        memset(nw, 0, sizeof nw);
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"nuova password non valida: 8-64 caratteri ASCII\"}");
+    }
+    if (ct_equal(cur, nw)) {
+        memset(cur, 0, sizeof cur);
+        memset(nw, 0, sizeof nw);
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"la nuova password deve essere diversa\"}");
+    }
+    esp_err_t e = auth_store_set(nw);
+    memset(cur, 0, sizeof cur);
+    memset(nw, 0, sizeof nw);
+    if (e != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"salvataggio fallito\"}");
+    }
+    ESP_LOGI(TAG, "password amministratore cambiata");
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
 void web_ui_set_net(const net_settings_t *active, bool from_nvs)
 {
     s_net = *active;
@@ -514,6 +580,10 @@ esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_
     httpd_register_uri_handler(srv, &ng);
     httpd_register_uri_handler(srv, &np);
     httpd_register_uri_handler(srv, &nr);
+    const httpd_uri_t pw = { .uri = "/password", .method = HTTP_GET, .handler = h_password };
+    const httpd_uri_t pwp = { .uri = "/api/password", .method = HTTP_POST, .handler = h_pw_post };
+    httpd_register_uri_handler(srv, &pw);
+    httpd_register_uri_handler(srv, &pwp);
     ESP_LOGI(TAG, "pagina web in ascolto sulla porta %u", (unsigned)port);
     return ESP_OK;
 }
