@@ -9,3 +9,6 @@
 #define CFG_MQTT_PORT        1883
 #define CFG_MQTT_USER        "UTENTE_MQTT"
 #define CFG_MQTT_PASSWORD    "PASSWORD_MQTT"
+
+/* Password iniziale della pagina web (utente: admin), minimo 8 caratteri. */
+#define CFG_ADMIN_PASSWORD "CAMBIAMI_PASSWORD_ADMIN"

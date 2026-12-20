@@ -18,6 +18,8 @@
 #include "wifi_manager.h"
 #include "config.h"
 #include "net_settings.h"
+#include "web_ui.h"
+#include <stdio.h>
 #include "esp_system.h"
 #include <string.h>
 
@@ -195,6 +197,27 @@ static void control_task(void *arg)
     }
 }
 
+/* Stato per la pagina web: stesso snapshot del display, più rete e uptime. */
+static void web_status_cb(web_status_t *o)
+{
+    display_data_t d;
+    taskENTER_CRITICAL(&s_snap_lock);
+    d = s_snap;
+    taskEXIT_CRITICAL(&s_snap_lock);
+    o->temp_c = d.temp_c;
+    o->hum_pct = d.hum_pct;
+    o->target_c = d.target_c;
+    snprintf(o->mode, sizeof o->mode, "%s", d.mode ? d.mode : "");
+    o->relay_on = d.relay_on;
+    o->sensor_fault = d.sensor_fault;
+    o->wifi_ok = wifi_manager_is_connected();
+    o->mqtt_ok = mqtt_ha_is_connected();
+    o->rssi = wifi_manager_rssi();
+    o->ip[0] = '\0';
+    wifi_manager_get_ip(o->ip, sizeof o->ip);
+    o->uptime_s = (uint32_t)(now_ms() / 1000);
+}
+
 void app_main(void)
 {
     esp_err_t nvs_err = nvs_flash_init();
@@ -273,6 +296,8 @@ void app_main(void)
 
     wifi_manager_start(net.wifi_ssid, net.wifi_pass);
     mqtt_ha_start(net.mqtt_host, net.mqtt_port, net.mqtt_user, net.mqtt_pass, s_cmd_queue);
+    esp_err_t web_err = web_ui_start(WEB_UI_DEFAULT_PORT, CFG_ADMIN_PASSWORD, web_status_cb);
+    ESP_LOGI(TAG, "pagina web %s", web_err == ESP_OK ? "attiva" : "NON avviata");
 
     /* Interfaccia: qui il display puo' fallire senza toccare il controllo. */
     bool disp_ok = true;
