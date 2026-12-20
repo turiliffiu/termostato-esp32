@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "thermostat.h"
+#include "net_settings.h"
 
 #define WEB_UI_DEFAULT_PORT 8080
 
@@ -31,3 +32,6 @@ typedef bool (*web_cfg_set_cb_t)(const thermo_config_t *cfg);
 
 esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_t status_cb,
                        web_cfg_get_cb_t cfg_get_cb, web_cfg_set_cb_t cfg_set_cb);
+
+/* Impostazioni di rete in uso (copiate): da chiamare prima di web_ui_start. */
+void web_ui_set_net(const net_settings_t *active, bool from_nvs);

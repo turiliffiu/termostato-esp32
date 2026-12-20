@@ -7,6 +7,8 @@
 #include "esp_timer.h"
 #include "mbedtls/base64.h"
 #include "cJSON.h"
+#include <stdlib.h>
+#include "esp_system.h"
 
 static const char *TAG = "web_ui";
 
@@ -23,6 +25,10 @@ extern const char settings_html_start[] asm("_binary_settings_html_start");
 extern const char settings_html_end[]   asm("_binary_settings_html_end");
 
 static char s_pass[PASS_MAX + 1];
+extern const char network_html_start[] asm("_binary_network_html_start");
+extern const char network_html_end[]   asm("_binary_network_html_end");
+static net_settings_t s_net;
+static bool s_net_from_nvs;
 static web_cfg_get_cb_t s_cfg_get_cb;
 static web_cfg_set_cb_t s_cfg_set_cb;
 static web_status_cb_t s_status_cb;
@@ -279,6 +285,188 @@ static esp_err_t h_cfg_post(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
+/* Legge il corpo JSON della richiesta. In caso di errore risponde e ritorna NULL. */
+static cJSON *read_json(httpd_req_t *req, size_t max)
+{
+    char ct[40];
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct) != ESP_OK ||
+        strncmp(ct, "application/json", 16) != 0) {
+        send_json(req, "415 Unsupported Media Type", "{\"ok\":false,\"error\":\"serve application/json\"}");
+        return NULL;
+    }
+    if (req->content_len == 0 || req->content_len > max) {
+        send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"dimensione richiesta non valida\"}");
+        return NULL;
+    }
+    char *body = malloc(req->content_len + 1);
+    if (!body) {
+        send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"memoria esaurita\"}");
+        return NULL;
+    }
+    size_t got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r <= 0) {
+            memset(body, 0, got);
+            free(body);
+            return NULL;   /* connessione persa: nessuna risposta possibile */
+        }
+        got += (size_t)r;
+    }
+    body[got] = 0;
+    cJSON *root = cJSON_Parse(body);
+    memset(body, 0, got);   /* può contenere password */
+    free(body);
+    if (!root) {
+        send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"JSON non valido\"}");
+    }
+    return root;
+}
+
+/* Stringa JSON obbligatoria che sta nel buffer di destinazione (terminatore compreso). */
+static bool get_str(const cJSON *root, const char *key, char *dst, size_t dst_size)
+{
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsString(it) || it->valuestring == NULL || strlen(it->valuestring) >= dst_size) {
+        return false;
+    }
+    strlcpy(dst, it->valuestring, dst_size);
+    return true;
+}
+
+static void restart_cb(void *arg)
+{
+    (void)arg;
+    esp_restart();
+}
+
+/* Riavvio fra 2 s, il tempo di far arrivare la risposta al browser. */
+static void schedule_restart(void)
+{
+    static esp_timer_handle_t t;
+    if (t) {
+        return;
+    }
+    const esp_timer_create_args_t a = { .callback = restart_cb, .name = "web_restart" };
+    if (esp_timer_create(&a, &t) == ESP_OK) {
+        esp_timer_start_once(t, 2000000);
+    }
+}
+
+static esp_err_t h_network(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, network_html_start, network_html_end - network_html_start - 1);
+}
+
+/* Impostazioni di rete in uso. Le password non escono mai dalla scheda. */
+static esp_err_t h_net_get(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    cJSON *o = cJSON_CreateObject();
+    if (!o) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"memoria esaurita\"}");
+    }
+    cJSON_AddStringToObject(o, "ssid", s_net.wifi_ssid);
+    cJSON_AddStringToObject(o, "mqtt_host", s_net.mqtt_host);
+    cJSON_AddNumberToObject(o, "mqtt_port", s_net.mqtt_port);
+    cJSON_AddStringToObject(o, "mqtt_user", s_net.mqtt_user);
+    cJSON_AddBoolToObject(o, "from_nvs", s_net_from_nvs);
+    char *txt = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (!txt) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"memoria esaurita\"}");
+    }
+    esp_err_t r = send_json(req, "200 OK", txt);
+    cJSON_free(txt);
+    return r;
+}
+
+static esp_err_t h_net_post(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = read_json(req, 512);
+    if (!root) {
+        return ESP_OK;
+    }
+    net_settings_t n = s_net;   /* base: valori in uso; le password vuote restano invariate */
+    char wp[NETCFG_PASS_MAX + 1];
+    char mp[NETCFG_PASS_MAX + 1];
+    const cJSON *port = cJSON_GetObjectItemCaseSensitive(root, "mqtt_port");
+    bool ok = get_str(root, "ssid", n.wifi_ssid, sizeof n.wifi_ssid) &&
+              get_str(root, "mqtt_host", n.mqtt_host, sizeof n.mqtt_host) &&
+              get_str(root, "mqtt_user", n.mqtt_user, sizeof n.mqtt_user) &&
+              get_str(root, "wifi_pass", wp, sizeof wp) &&
+              get_str(root, "mqtt_pass", mp, sizeof mp) &&
+              cJSON_IsNumber(port) && port->valuedouble >= 1 && port->valuedouble <= 65535 &&
+              port->valuedouble == floor(port->valuedouble);
+    if (ok) {
+        n.mqtt_port = (uint16_t)port->valuedouble;
+        if (wp[0]) {
+            strlcpy(n.wifi_pass, wp, sizeof n.wifi_pass);
+        }
+        if (mp[0]) {
+            strlcpy(n.mqtt_pass, mp, sizeof n.mqtt_pass);
+        }
+    }
+    cJSON_Delete(root);
+    memset(wp, 0, sizeof wp);
+    memset(mp, 0, sizeof mp);
+    if (!ok) {
+        memset(&n, 0, sizeof n);
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"campi mancanti o non validi\"}");
+    }
+    if (!net_settings_valid(&n)) {
+        memset(&n, 0, sizeof n);
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"valori non validi: rete 1-32 caratteri, password WiFi 8-64, broker non vuoto\"}");
+    }
+    esp_err_t e = net_settings_save(&n);
+    memset(&n, 0, sizeof n);
+    if (e != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"salvataggio fallito\"}");
+    }
+    ESP_LOGI(TAG, "impostazioni di rete salvate: riavvio tra 2 s");
+    schedule_restart();
+    return send_json(req, "200 OK", "{\"ok\":true,\"reboot\":true}");
+}
+
+static esp_err_t h_net_reset(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = read_json(req, 64);
+    if (!root) {
+        return ESP_OK;
+    }
+    bool yes = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "confirm"));
+    cJSON_Delete(root);
+    if (!yes) {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"conferma mancante\"}");
+    }
+    if (net_settings_clear() != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"cancellazione fallita\"}");
+    }
+    ESP_LOGI(TAG, "impostazioni di rete cancellate: riavvio tra 2 s");
+    schedule_restart();
+    return send_json(req, "200 OK", "{\"ok\":true,\"reboot\":true}");
+}
+
+void web_ui_set_net(const net_settings_t *active, bool from_nvs)
+{
+    s_net = *active;
+    s_net_from_nvs = from_nvs;
+}
+
 esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_t status_cb,
                        web_cfg_get_cb_t cfg_get_cb, web_cfg_set_cb_t cfg_set_cb)
 {
@@ -318,6 +506,14 @@ esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_
     httpd_register_uri_handler(srv, &sett);
     httpd_register_uri_handler(srv, &cg);
     httpd_register_uri_handler(srv, &cp);
+    const httpd_uri_t pn = { .uri = "/network", .method = HTTP_GET, .handler = h_network };
+    const httpd_uri_t ng = { .uri = "/api/network", .method = HTTP_GET, .handler = h_net_get };
+    const httpd_uri_t np = { .uri = "/api/network", .method = HTTP_POST, .handler = h_net_post };
+    const httpd_uri_t nr = { .uri = "/api/network/reset", .method = HTTP_POST, .handler = h_net_reset };
+    httpd_register_uri_handler(srv, &pn);
+    httpd_register_uri_handler(srv, &ng);
+    httpd_register_uri_handler(srv, &np);
+    httpd_register_uri_handler(srv, &nr);
     ESP_LOGI(TAG, "pagina web in ascolto sulla porta %u", (unsigned)port);
     return ESP_OK;
 }
