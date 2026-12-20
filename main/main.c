@@ -1,14 +1,15 @@
-// Programma di prova: scansione del bus I2C (AHT10 atteso a 0x38, OLED a 0x3C)
+// Prova: lettura AHT10 ogni 2 secondi (bus I2C condiviso con il display)
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "aht10.h"
 
 #define I2C_SDA_GPIO 8
 #define I2C_SCL_GPIO 9
 
-static const char *TAG = "i2c_scan";
+static const char *TAG = "termostato";
 
 void app_main(void)
 {
@@ -23,15 +24,17 @@ void app_main(void)
     i2c_master_bus_handle_t bus;
     ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus));
 
+    aht10_t sensor;
+    ESP_ERROR_CHECK(aht10_init(bus, &sensor));
+
     while (1) {
-        int found = 0;
-        for (uint8_t addr = 0x08; addr < 0x78; addr++) {
-            if (i2c_master_probe(bus, addr, 50) == ESP_OK) {
-                ESP_LOGI(TAG, "dispositivo trovato a 0x%02X", addr);
-                found++;
-            }
+        float t, h;
+        esp_err_t err = aht10_read(&sensor, &t, &h);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "temperatura %.1f C, umidita %.1f %%", t, h);
+        } else {
+            ESP_LOGW(TAG, "lettura fallita: %s", esp_err_to_name(err));
         }
-        ESP_LOGI(TAG, "scansione completata: %d dispositivi", found);
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
