@@ -14,6 +14,7 @@
 
 static const char *TAG = "display";
 
+static i2c_master_bus_handle_t s_bus;
 static lv_obj_t *s_lbl_mode;
 static lv_obj_t *s_lbl_relay;
 static lv_obj_t *s_lbl_temp;
@@ -32,6 +33,7 @@ static lv_obj_t *make_label(lv_obj_t *scr, const lv_font_t *font,
 
 esp_err_t display_init(i2c_master_bus_handle_t bus)
 {
+    s_bus = bus;
     esp_lcd_panel_io_handle_t io_handle = NULL;
     esp_lcd_panel_io_i2c_config_t io_config = {
         .dev_addr = LCD_I2C_ADDR,
@@ -89,14 +91,19 @@ esp_err_t display_init(i2c_master_bus_handle_t bus)
     return ESP_OK;
 }
 
-void display_update(const display_data_t *d)
+bool display_update(const display_data_t *d)
 {
     char buf[24];
-    if (!lvgl_port_lock(0)) {
-        return;
+    /* Se il display non risponde sul bus non si tocca LVGL: un flush fallito
+     * lo bloccherebbe in attesa infinita. */
+    if (i2c_master_probe(s_bus, LCD_I2C_ADDR, 50) != ESP_OK) {
+        return false;
+    }
+    if (!lvgl_port_lock(200)) {
+        return false;
     }
     lv_label_set_text(s_lbl_mode, d->mode ? d->mode : "");
-    lv_label_set_text(s_lbl_relay, d->relay_on ? "CALDAIA ON" : "CALDAIA OFF");
+    lv_label_set_text(s_lbl_relay, d->relay_on ? "CALD ON" : "CALD OFF");
     snprintf(buf, sizeof(buf), "%.1f C", d->temp_c);
     lv_label_set_text(s_lbl_temp, buf);
     snprintf(buf, sizeof(buf), "%.0f%%", d->hum_pct);
@@ -104,4 +111,5 @@ void display_update(const display_data_t *d)
     snprintf(buf, sizeof(buf), "Target %.1f C", d->target_c);
     lv_label_set_text(s_lbl_target, buf);
     lvgl_port_unlock();
+    return true;
 }

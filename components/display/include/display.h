@@ -12,4 +12,4 @@ typedef struct {
 } display_data_t;
 
 esp_err_t display_init(i2c_master_bus_handle_t bus);
-void display_update(const display_data_t *d);
+bool display_update(const display_data_t *d);
