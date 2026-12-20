@@ -28,6 +28,10 @@
  * timeout sensore 60 s. Mettere 0 per il funzionamento reale. */
 #define THERMO_HW_TEST 0
 
+/* Prova del messaggio di guasto sul display: 1 = finto guasto sensore da 20 s a 90 s
+ * (timeout 30 s solo in RAM). Non inviare comandi da HA durante la prova. 0 = reale. */
+#define THERMO_SIM_FAULT 0
+
 static const char *TAG = "termostato";
 static thermostat_t s_thermo;          /* toccato solo dal task di controllo (dopo l'avvio) */
 static aht10_t s_sensor;
@@ -125,6 +129,19 @@ static void control_task(void *arg)
         }
 #endif
 
+#if THERMO_SIM_FAULT
+        {
+            static bool sim_armed;
+            if (!sim_armed) {
+                s_thermo.cfg.sensor_timeout_s = 30;
+                sim_armed = true;
+            }
+            int64_t tt = now_ms();
+            if (tt > 20000 && tt < 90000) {
+                valid = false;
+            }
+        }
+#endif
         bool heat = thermo_step(&s_thermo, valid, t, now_ms());
         relay_set(heat);
 
@@ -138,6 +155,7 @@ static void control_task(void *arg)
             .target_c = thermo_target(&s_thermo),
             .mode = mode_name(&s_thermo),
             .relay_on = relay_get(),
+            .sensor_fault = s_thermo.sensor_fault,
         };
         taskENTER_CRITICAL(&s_snap_lock);
         s_snap = d;
@@ -230,6 +248,8 @@ void app_main(void)
         taskENTER_CRITICAL(&s_snap_lock);
         d = s_snap;
         taskEXIT_CRITICAL(&s_snap_lock);
+        d.wifi_ok = wifi_manager_is_connected();
+        d.mqtt_ok = mqtt_ha_is_connected();
 
         bool ok = display_update(&d);
         if (ok != disp_ok) {
