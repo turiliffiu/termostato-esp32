@@ -17,6 +17,9 @@
 #include "thermostat_nvs.h"
 #include "wifi_manager.h"
 #include "config.h"
+#include "net_settings.h"
+#include "esp_system.h"
+#include <string.h>
 
 #define I2C_SDA_GPIO      8
 #define I2C_SCL_GPIO      9
@@ -31,6 +34,10 @@
 /* Prova del messaggio di guasto sul display: 1 = finto guasto sensore da 20 s a 90 s
  * (timeout 30 s solo in RAM). Non inviare comandi da HA durante la prova. 0 = reale. */
 #define THERMO_SIM_FAULT 0
+
+/* Prova NVS rete: 1 = in un solo avvio salva, rilegge, confronta, verifica il rifiuto di valori
+ * non validi e cancella (non lascia nulla salvato). 0 = normale. */
+#define NETCFG_TEST 0
 
 static const char *TAG = "termostato";
 static thermostat_t s_thermo;          /* toccato solo dal task di controllo (dopo l'avvio) */
@@ -226,8 +233,46 @@ void app_main(void)
     xTaskCreate(control_task, "control", 6144, NULL, 6, NULL);
 
     /* Rete e MQTT partono dopo il controllo e non lo possono bloccare. */
-    wifi_manager_start(CFG_WIFI_SSID, CFG_WIFI_PASSWORD);
-    mqtt_ha_start(CFG_MQTT_HOST, CFG_MQTT_PORT, CFG_MQTT_USER, CFG_MQTT_PASSWORD, s_cmd_queue);
+    net_settings_t net_def = {
+        .wifi_ssid = CFG_WIFI_SSID,
+        .wifi_pass = CFG_WIFI_PASSWORD,
+        .mqtt_host = CFG_MQTT_HOST,
+        .mqtt_port = CFG_MQTT_PORT,
+        .mqtt_user = CFG_MQTT_USER,
+        .mqtt_pass = CFG_MQTT_PASSWORD,
+    };
+    net_settings_t net;
+    bool net_from_nvs = net_settings_load(&net, &net_def);
+    ESP_LOGI(TAG, "impostazioni di rete da %s (ssid=%s broker=%s:%u)",
+             net_from_nvs ? "NVS" : "config.h", net.wifi_ssid, net.mqtt_host,
+             (unsigned)net.mqtt_port);
+
+#if NETCFG_TEST
+    {
+        net_settings_t chk, empty, bad;
+        memset(&empty, 0, sizeof empty);
+        esp_err_t se = net_settings_save(&net);
+        bool from = net_settings_load(&chk, &empty);
+        bool same = from &&
+                    strcmp(chk.wifi_ssid, net.wifi_ssid) == 0 &&
+                    strcmp(chk.wifi_pass, net.wifi_pass) == 0 &&
+                    strcmp(chk.mqtt_host, net.mqtt_host) == 0 &&
+                    chk.mqtt_port == net.mqtt_port &&
+                    strcmp(chk.mqtt_user, net.mqtt_user) == 0 &&
+                    strcmp(chk.mqtt_pass, net.mqtt_pass) == 0;
+        bad = net;
+        bad.wifi_pass[0] = '\0';
+        bool rej = net_settings_save(&bad) == ESP_ERR_INVALID_ARG;
+        esp_err_t ce = net_settings_clear();
+        bool gone = !net_settings_load(&chk, &empty);
+        ESP_LOGW(TAG, "PROVA NVS rete: salva=%s rilettura=%s uguali=%s rifiuta_non_validi=%s azzera=%s",
+                 esp_err_to_name(se), from ? "NVS" : "NO", same ? "SI" : "NO",
+                 rej ? "SI" : "NO", (ce == ESP_OK && gone) ? "SI" : "NO");
+    }
+#endif
+
+    wifi_manager_start(net.wifi_ssid, net.wifi_pass);
+    mqtt_ha_start(net.mqtt_host, net.mqtt_port, net.mqtt_user, net.mqtt_pass, s_cmd_queue);
 
     /* Interfaccia: qui il display puo' fallire senza toccare il controllo. */
     bool disp_ok = true;
@@ -237,9 +282,10 @@ void app_main(void)
         if (++sec % 10 == 0) {
             char ip[16];
             wifi_manager_get_ip(ip, sizeof ip);
-            ESP_LOGI(TAG, "wifi=%s ip=%s rssi=%d mqtt=%s",
+            ESP_LOGI(TAG, "wifi=%s ip=%s rssi=%d mqtt=%s stack_min=%u",
                      wifi_manager_is_connected() ? "ok" : "NO", ip, wifi_manager_rssi(),
-                     mqtt_ha_is_connected() ? "ok" : "NO");
+                     mqtt_ha_is_connected() ? "ok" : "NO",
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
         if (!have_display) {
             continue;
