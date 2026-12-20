@@ -1,8 +1,9 @@
-// Termostato: il controllo (sensore -> logica -> relè) e' separato dall'interfaccia (display)
+// Termostato: il controllo (sensore -> logica -> relè) e' separato da display e rete
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -10,6 +11,7 @@
 #include "nvs_flash.h"
 #include "aht10.h"
 #include "display.h"
+#include "mqtt_ha.h"
 #include "relay.h"
 #include "thermostat.h"
 #include "thermostat_nvs.h"
@@ -20,16 +22,19 @@
 #define I2C_SCL_GPIO      9
 #define RELAY_GPIO        4
 #define CONTROL_PERIOD_MS 2000
+#define NVS_SAVE_DELAY_MS 10000
 
 /* 1 = prova su banco: target = temperatura iniziale + 0.5, isteresi 0.2,
  * timeout sensore 60 s. Mettere 0 per il funzionamento reale. */
 #define THERMO_HW_TEST 0
 
 static const char *TAG = "termostato";
-static thermostat_t s_thermo;
+static thermostat_t s_thermo;          /* toccato solo dal task di controllo (dopo l'avvio) */
 static aht10_t s_sensor;
 static display_data_t s_snap;
 static portMUX_TYPE s_snap_lock = portMUX_INITIALIZER_UNLOCKED;
+static QueueHandle_t s_cmd_queue;
+static int64_t s_save_at_ms;           /* 0 = niente da salvare */
 
 static int64_t now_ms(void)
 {
@@ -51,12 +56,48 @@ static const char *mode_name(const thermostat_t *t)
     }
 }
 
+/* Applica un comando MQTT su una copia: se la sanificazione la modifica, il valore
+ * era fuori limite e il comando viene rifiutato (niente valori predefiniti a sorpresa). */
+static void apply_command(const mqtt_ha_cmd_t *c)
+{
+    thermo_config_t n = s_thermo.cfg;
+    switch (c->type) {
+    case MQTT_CMD_MODE:
+        n.enabled = (c->value > 0.5f);
+        break;
+    case MQTT_CMD_PRESET:
+        n.mode = (thermo_mode_t)(int)c->value;
+        break;
+    case MQTT_CMD_TARGET:
+        if (n.mode == THERMO_MODE_ECO) {
+            n.eco_c = c->value;
+        } else if (n.mode == THERMO_MODE_MANUAL) {
+            n.manual_c = c->value;
+        } else {
+            n.comfort_c = c->value;
+        }
+        break;
+    default:
+        return;
+    }
+    thermo_config_t check = n;
+    if (thermo_config_sanitize(&check)) {
+        ESP_LOGW(TAG, "comando fuori limite, ignorato");
+        return;
+    }
+    s_thermo.cfg = n;
+    s_save_at_ms = now_ms() + NVS_SAVE_DELAY_MS;
+    ESP_LOGI(TAG, "comando applicato: abilitato=%d modo=%d target=%.1f",
+             (int)n.enabled, (int)n.mode, (double)thermo_target(&s_thermo));
+}
+
 static void control_task(void *arg)
 {
     (void)arg;
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));   /* se si blocca: riavvio, relè OFF */
 
     float last_t = 0, last_h = 0;
+    bool ever_valid = false;
 #if THERMO_HW_TEST
     bool test_armed = false;
 #endif
@@ -69,6 +110,7 @@ static void control_task(void *arg)
         if (valid) {
             last_t = t;
             last_h = h;
+            ever_valid = true;
         }
 
 #if THERMO_HW_TEST
@@ -101,7 +143,30 @@ static void control_task(void *arg)
         s_snap = d;
         taskEXIT_CRITICAL(&s_snap_lock);
 
-        vTaskDelay(pdMS_TO_TICKS(CONTROL_PERIOD_MS));
+        mqtt_ha_state_t ms = {
+            .temp_valid = ever_valid,
+            .temp_c = last_t,
+            .hum_pct = last_h,
+            .target_c = thermo_target(&s_thermo),
+            .enabled = s_thermo.cfg.enabled,
+            .preset = (int)s_thermo.cfg.mode,
+            .heating = heat,
+            .fault = s_thermo.sensor_fault,
+            .rssi = wifi_manager_rssi(),
+        };
+        mqtt_ha_publish_state(&ms);
+
+        /* Attesa del prossimo ciclo: un comando da MQTT la interrompe. */
+        mqtt_ha_cmd_t cmd;
+        if (xQueueReceive(s_cmd_queue, &cmd, pdMS_TO_TICKS(CONTROL_PERIOD_MS)) == pdTRUE) {
+            apply_command(&cmd);
+        }
+
+        if (s_save_at_ms != 0 && now_ms() >= s_save_at_ms) {
+            s_save_at_ms = 0;
+            esp_err_t err = thermo_nvs_save(&s_thermo.cfg);
+            ESP_LOGI(TAG, "configurazione salvata in NVS (%s)", esp_err_to_name(err));
+        }
     }
 }
 
@@ -138,10 +203,13 @@ void app_main(void)
     thermo_init(&s_thermo, now_ms());
     ESP_ERROR_CHECK(thermo_nvs_load(&s_thermo.cfg));
 
-    xTaskCreate(control_task, "control", 4096, NULL, 6, NULL);
+    s_cmd_queue = xQueueCreate(8, sizeof(mqtt_ha_cmd_t));
+    configASSERT(s_cmd_queue != NULL);
+    xTaskCreate(control_task, "control", 6144, NULL, 6, NULL);
 
-    /* Il WiFi parte dopo il controllo e non lo puo' bloccare. */
+    /* Rete e MQTT partono dopo il controllo e non lo possono bloccare. */
     wifi_manager_start(CFG_WIFI_SSID, CFG_WIFI_PASSWORD);
+    mqtt_ha_start(CFG_MQTT_HOST, CFG_MQTT_PORT, CFG_MQTT_USER, CFG_MQTT_PASSWORD, s_cmd_queue);
 
     /* Interfaccia: qui il display puo' fallire senza toccare il controllo. */
     bool disp_ok = true;
@@ -151,8 +219,9 @@ void app_main(void)
         if (++sec % 10 == 0) {
             char ip[16];
             wifi_manager_get_ip(ip, sizeof ip);
-            ESP_LOGI(TAG, "wifi=%s ip=%s rssi=%d",
-                     wifi_manager_is_connected() ? "ok" : "NO", ip, wifi_manager_rssi());
+            ESP_LOGI(TAG, "wifi=%s ip=%s rssi=%d mqtt=%s",
+                     wifi_manager_is_connected() ? "ok" : "NO", ip, wifi_manager_rssi(),
+                     mqtt_ha_is_connected() ? "ok" : "NO");
         }
         if (!have_display) {
             continue;
