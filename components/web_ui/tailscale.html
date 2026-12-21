@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tailscale - Termostato</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:16px;background:#f4f6f8;color:#1b2430}
+h1{font-size:1.3rem}
+label{display:block;margin-top:12px;font-weight:600}
+input{width:100%;box-sizing:border-box;padding:10px;margin-top:4px;font-size:1rem;border:1px solid #b9c2cc;border-radius:6px}
+button{margin-top:16px;padding:10px 16px;font-size:1rem;border:0;border-radius:6px;background:#1f6feb;color:#fff}
+button.warn{background:#b42318}
+button:disabled{opacity:.5}
+.box{background:#fff;border:1px solid #d5dbe1;border-radius:8px;padding:10px 12px;margin-top:12px}
+.row{display:flex;align-items:center;gap:8px;margin-top:12px}
+.row input{width:auto;margin:0}
+.row label{margin:0}
+#msg{margin-top:14px;min-height:1.4em}
+.err{color:#b42318}
+.ok{color:#0a7a3d}
+small{color:#5b6672}
+</style></head><body>
+<h1>Tailscale</h1>
+<p><a href="/">&larr; Stato</a> &nbsp;|&nbsp; <a href="/settings">Impostazioni</a> &nbsp;|&nbsp; <a href="/network">Rete e MQTT</a> &nbsp;|&nbsp; <a href="/password">Password</a></p>
+<div class="box">
+<div>Stato: <b id="st">...</b></div>
+<div>Indirizzo VPN: <b id="ip">-</b></div>
+<div id="lg"></div>
+</div>
+<form id="f" autocomplete="off">
+<div class="row"><input id="en" type="checkbox"><label for="en">Abilita Tailscale</label></div>
+<label for="hn">Nome del dispositivo nella tailnet</label>
+<input id="hn" maxlength="32" required>
+<small>Minuscole, numeri e trattino, da 1 a 32 caratteri.</small>
+<label for="ak">Chiave di autenticazione</label>
+<input id="ak" type="password" autocomplete="off" maxlength="95" placeholder="tskey-auth-...">
+<small id="akh"></small>
+<div class="row"><input id="rk" type="checkbox"><label for="rk">Rimuovi la chiave salvata</label></div>
+<div><button id="go" type="submit">Salva e riavvia</button></div>
+</form>
+<div id="msg"></div>
+<hr>
+<button id="fg" class="warn" type="button">Dimentica questo dispositivo</button>
+<p><small>Cancella le chiavi del nodo sulla scheda. Va poi eliminato anche dalla console Tailscale.</small></p>
+<script>
+const $=id=>document.getElementById(id);
+const L={non_avviato:"non avviato",inattivo:"inattivo",attesa_wifi:"attesa WiFi",connessione:"connessione in corso",registrazione:"registrazione",connesso:"connesso",riconnessione:"riconnessione",errore:"errore",chiave_rifiutata:"chiave rifiutata",login_richiesto:"login richiesto"};
+let first=true;
+async function load(){
+  try{
+    const r=await fetch("/api/tailscale",{cache:"no-store"});
+    if(!r.ok)return;
+    const j=await r.json();
+    $("st").textContent=j.enabled?(L[j.state]||j.state):"disattivato";
+    $("ip").textContent=j.vpn_ip||"-";
+    const lg=$("lg");lg.textContent="";
+    if(j.login_url&&/^https:\/\//.test(j.login_url)){
+      const a=document.createElement("a");
+      a.href=j.login_url;a.target="_blank";a.rel="noopener";
+      a.textContent="Apri il login Tailscale per autorizzare il dispositivo";
+      lg.appendChild(a);
+    }
+    if(first){
+      first=false;
+      $("en").checked=j.enabled;
+      $("hn").value=j.hostname;
+      $("akh").textContent=j.has_key?"Una chiave e' gia' salvata: lasciare vuoto per non cambiarla.":"Lasciare vuoto per usare il login dal browser.";
+    }
+  }catch(x){}
+}
+function waitBack(){
+  setTimeout(()=>{
+    let n=0;
+    const t=setInterval(async()=>{
+      if(++n>40){clearInterval(t);return}
+      try{const r=await fetch("/api/tailscale",{cache:"no-store"});if(r.ok){clearInterval(t);location.reload()}}catch(x){}
+    },2000);
+  },4000);
+}
+$("f").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const msg=$("msg");
+  msg.className="";
+  const hn=$("hn").value.trim();
+  if(!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(hn)){msg.textContent="Nome non valido";msg.className="err";return}
+  const body={enabled:$("en").checked,hostname:hn};
+  const k=$("ak").value.trim();
+  if(k)body.authkey=k;else if($("rk").checked)body.authkey="";
+  $("go").disabled=true;
+  try{
+    const r=await fetch("/api/tailscale",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({}));
+    $("ak").value="";
+    if(r.ok&&j.ok){msg.textContent="Salvato. La scheda si riavvia...";msg.className="ok";waitBack();return}
+    msg.textContent=j.error||("Errore "+r.status);
+    msg.className="err";
+  }catch(x){
+    msg.textContent="Scheda non raggiungibile";
+    msg.className="err";
+  }
+  $("go").disabled=false;
+});
+$("fg").addEventListener("click",async()=>{
+  if(!confirm("Dimenticare il dispositivo? Per riconnetterlo servira' una nuova chiave."))return;
+  const msg=$("msg");
+  try{
+    const r=await fetch("/api/tailscale/forget",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok&&j.ok){msg.textContent="Fatto. La scheda si riavvia...";msg.className="ok";waitBack();return}
+    msg.textContent=j.error||("Errore "+r.status);
+    msg.className="err";
+  }catch(x){
+    msg.textContent="Scheda non raggiungibile";
+    msg.className="err";
+  }
+});
+load();
+setInterval(load,5000);
+</script>
+</body></html>

@@ -1,6 +1,7 @@
 // Termostato: il controllo (sensore -> logica -> relè) e' separato da display e rete
 #include <stdio.h>
 #include <string.h>
+#include "tailscale_mgr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -334,6 +335,7 @@ void app_main(void)
 #endif
 
     wifi_manager_start(net.wifi_ssid, net.wifi_pass, CFG_AP_PASSWORD);
+    tailscale_mgr_start();
     mqtt_ha_start(net.mqtt_host, net.mqtt_port, net.mqtt_user, net.mqtt_pass, s_cmd_queue);
     web_ui_set_net(&net, net_from_nvs);
     esp_err_t web_err = web_ui_start(WEB_UI_DEFAULT_PORT, CFG_ADMIN_PASSWORD, web_status_cb, web_cfg_get_cb, web_cfg_set_cb);

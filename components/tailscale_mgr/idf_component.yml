@@ -1,0 +1,5 @@
+dependencies:
+  microlink:
+    git: https://github.com/CamM2325/microlink.git
+    path: components/microlink
+    version: ebfd26ac770422f84492756efc298a11363d0f30
