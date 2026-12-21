@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include "esp_system.h"
 #include "auth_store.h"
+#include "tailscale_mgr.h"
 
 static const char *TAG = "web_ui";
 
@@ -30,6 +31,8 @@ extern const char network_html_start[] asm("_binary_network_html_start");
 extern const char network_html_end[]   asm("_binary_network_html_end");
 extern const char password_html_start[] asm("_binary_password_html_start");
 extern const char password_html_end[]   asm("_binary_password_html_end");
+extern const char tailscale_html_start[] asm("_binary_tailscale_html_start");
+extern const char tailscale_html_end[]   asm("_binary_tailscale_html_end");
 static net_settings_t s_net;
 static bool s_net_from_nvs;
 static web_cfg_get_cb_t s_cfg_get_cb;
@@ -533,6 +536,121 @@ void web_ui_set_net(const net_settings_t *active, bool from_nvs)
     s_net_from_nvs = from_nvs;
 }
 
+static esp_err_t h_tailscale(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, tailscale_html_start, (ssize_t)(tailscale_html_end - tailscale_html_start) - 1);
+}
+
+static esp_err_t h_ts_get(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    tailscale_cfg_t c;
+    tailscale_status_t st;
+    tailscale_mgr_get(&c);
+    tailscale_mgr_status(&st);
+    cJSON *o = cJSON_CreateObject();
+    if (!o) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"memoria esaurita\"}");
+    }
+    cJSON_AddBoolToObject(o, "enabled", c.enabled);
+    cJSON_AddStringToObject(o, "hostname", c.hostname);
+    cJSON_AddBoolToObject(o, "has_key", c.has_key);
+    cJSON_AddStringToObject(o, "state", st.state_name);
+    cJSON_AddStringToObject(o, "vpn_ip", st.vpn_ip);
+    if (strcmp(st.state_name, "login_richiesto") == 0) {
+        char url[300];
+        if (tailscale_mgr_login_url(url, sizeof url) == ESP_OK && url[0]) {
+            cJSON_AddStringToObject(o, "login_url", url);
+        }
+    }
+    char *txt = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (!txt) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"memoria esaurita\"}");
+    }
+    esp_err_t r = send_json(req, "200 OK", txt);
+    cJSON_free(txt);
+    return r;
+}
+
+static esp_err_t h_ts_post(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = read_json(req, 512);
+    if (!root) {
+        return ESP_OK;
+    }
+    const cJSON *en = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    const cJSON *hn = cJSON_GetObjectItemCaseSensitive(root, "hostname");
+    const cJSON *ak = cJSON_GetObjectItemCaseSensitive(root, "authkey");
+    char host[TS_HOST_MAX + 1] = "";
+    char key[TS_KEY_MAX + 1] = "";
+    bool have_key = false;
+    bool ok = cJSON_IsBool(en) && cJSON_IsString(hn) && hn->valuestring &&
+              strlen(hn->valuestring) <= TS_HOST_MAX;
+    if (ok) {
+        snprintf(host, sizeof host, "%s", hn->valuestring);
+        if (ak) {
+            ok = cJSON_IsString(ak) && ak->valuestring && strlen(ak->valuestring) <= TS_KEY_MAX;
+            if (ok) {
+                snprintf(key, sizeof key, "%s", ak->valuestring);
+                have_key = true;
+            }
+        }
+    }
+    bool enabled = ok && cJSON_IsTrue(en);
+    cJSON_Delete(root);
+    if (!ok) {
+        memset(key, 0, sizeof key);
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"campi mancanti o non validi\"}");
+    }
+    if (!tailscale_mgr_hostname_valid(host)) {
+        memset(key, 0, sizeof key);
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"nome non valido: 1-32 caratteri, minuscole, numeri e trattino\"}");
+    }
+    if (have_key && key[0] && !tailscale_mgr_key_valid(key)) {
+        memset(key, 0, sizeof key);
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"chiave non valida: deve iniziare con tskey-\"}");
+    }
+    esp_err_t e = tailscale_mgr_set(enabled, host, have_key ? key : NULL);
+    memset(key, 0, sizeof key);
+    if (e != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"salvataggio fallito\"}");
+    }
+    ESP_LOGI(TAG, "impostazioni Tailscale salvate, riavvio");
+    schedule_restart();
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_ts_forget(httpd_req_t *req)
+{
+    if (!gate(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = read_json(req, 64);
+    if (!root) {
+        return ESP_OK;
+    }
+    cJSON_Delete(root);
+    if (tailscale_mgr_forget_node() != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"operazione fallita\"}");
+    }
+    ESP_LOGW(TAG, "Tailscale: nodo da dimenticare al riavvio");
+    schedule_restart();
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
 esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_t status_cb,
                        web_cfg_get_cb_t cfg_get_cb, web_cfg_set_cb_t cfg_set_cb)
 {
@@ -550,7 +668,7 @@ esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = port;
     cfg.stack_size = 8192;
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 20;
     cfg.max_open_sockets = 4;
     cfg.lru_purge_enable = true;
 
@@ -584,6 +702,14 @@ esp_err_t web_ui_start(uint16_t port, const char *admin_password, web_status_cb_
     const httpd_uri_t pwp = { .uri = "/api/password", .method = HTTP_POST, .handler = h_pw_post };
     httpd_register_uri_handler(srv, &pw);
     httpd_register_uri_handler(srv, &pwp);
+    const httpd_uri_t ts = { .uri = "/tailscale", .method = HTTP_GET, .handler = h_tailscale };
+    const httpd_uri_t tsg = { .uri = "/api/tailscale", .method = HTTP_GET, .handler = h_ts_get };
+    const httpd_uri_t tsp = { .uri = "/api/tailscale", .method = HTTP_POST, .handler = h_ts_post };
+    const httpd_uri_t tsf = { .uri = "/api/tailscale/forget", .method = HTTP_POST, .handler = h_ts_forget };
+    httpd_register_uri_handler(srv, &ts);
+    httpd_register_uri_handler(srv, &tsg);
+    httpd_register_uri_handler(srv, &tsp);
+    httpd_register_uri_handler(srv, &tsf);
     ESP_LOGI(TAG, "pagina web in ascolto sulla porta %u", (unsigned)port);
     return ESP_OK;
 }

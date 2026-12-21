@@ -18,3 +18,15 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+
+# --- Tailscale (MicroLink) ---
+# la conferma di un firmware OTA la gestiamo noi: la regolazione non deve dipendere dalla tailnet
+CONFIG_ML_OTA_ROLLBACK=n
+# richiesto da MicroLink (derivazione delle chiavi)
+CONFIG_MBEDTLS_HKDF_C=y
+# buffer di WiFi e lwIP in PSRAM: libera RAM interna per i contesti TLS di MicroLink (come nello spike)
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# Socket LwIP: il default (10) si esaurisce con web server + MQTT + MicroLink
+# (errore httpd "accept 23"). Valore usato nello spike MicroLink.
+CONFIG_LWIP_MAX_SOCKETS=16
