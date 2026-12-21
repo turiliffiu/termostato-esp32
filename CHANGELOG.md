@@ -6,6 +6,7 @@ Tutte le modifiche rilevanti del progetto. Formato ispirato a [Keep a Changelog]
 
 ### Aggiunto
 - `README.md`, licenza MIT e documentazione in `docs/`.
+- Note tecniche di sviluppo in `docs/NOTE_TECNICHE.md`.
 
 ## [v0.11.0-tailscale] - 2026-12-21
 
