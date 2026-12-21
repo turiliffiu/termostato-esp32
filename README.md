@@ -201,6 +201,8 @@ Dettagli in [docs/SICUREZZA.md](docs/SICUREZZA.md).
 
 Partizioni (flash 16 MB): `nvs`, `otadata`, `phy_init`, due slot applicativi da 3 MB (`ota_0`, `ota_1`) e un'area `storage` da 2 MB.
 
+Note tecniche di sviluppo, problemi incontrati e prove su hardware: [docs/NOTE_TECNICHE.md](docs/NOTE_TECNICHE.md).
+
 ## Risoluzione problemi
 
 - **"Host is unreachable" per MQTT subito dopo l'avvio**: normale, il client parte prima che il WiFi abbia un IP e riprova da solo.
