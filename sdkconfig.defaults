@@ -30,3 +30,6 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # Socket LwIP: il default (10) si esaurisce con web server + MQTT + MicroLink
 # (errore httpd "accept 23"). Valore usato nello spike MicroLink.
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# MicroLink: regione DERP di casa = Francoforte (stessa dei nodi della tailnet)
+CONFIG_ML_DERP_REGION=4

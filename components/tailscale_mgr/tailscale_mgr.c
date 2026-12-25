@@ -188,6 +188,19 @@ void tailscale_mgr_status(tailscale_status_t *st)
     }
 }
 
+bool tailscale_mgr_prime_peer(const char *host, int port)
+{
+    microlink_t *ml = s_ml;
+    if (!ml || !host || port <= 0 || port > 65535) return false;
+    uint32_t ip = microlink_parse_ip(host);
+    if ((ip & 0xFFC00000u) != 0x64400000u) return false;   /* solo 100.64.0.0/10 */
+    if (!microlink_is_connected(ml)) return false;
+    microlink_tcp_socket_t *s = microlink_tcp_connect(ml, ip, (uint16_t)port, 12000);
+    if (!s) return false;
+    microlink_tcp_close(s);
+    return true;
+}
+
 esp_err_t tailscale_mgr_login_url(char *buf, size_t len)
 {
     microlink_t *ml = s_ml;

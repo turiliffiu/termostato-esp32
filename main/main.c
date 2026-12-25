@@ -220,6 +220,23 @@ static void control_task(void *arg)
     }
 }
 
+/* Broker MQTT sulla tailnet: MicroLink crea la sessione WireGuard con un nodo solo quando e'
+ * lui a iniziare o quando si usa la sua API TCP. Il client MQTT (socket normali) non la attiva:
+ * finche' MQTT non e' connesso la prepariamo noi, ogni 5 s. */
+static char s_prime_host[64];
+static int s_prime_port;
+
+static void mqtt_prime_task(void *arg)
+{
+    (void)arg;
+    while (1) {
+        if (!mqtt_ha_is_connected() && tailscale_mgr_prime_peer(s_prime_host, s_prime_port)) {
+            ESP_LOGI(TAG, "sessione WireGuard con il broker pronta");
+        }
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
 /* Stato per la pagina web: stesso snapshot del display, più rete e uptime. */
 static void web_status_cb(web_status_t *o)
 {
@@ -337,6 +354,11 @@ void app_main(void)
     wifi_manager_start(net.wifi_ssid, net.wifi_pass, CFG_AP_PASSWORD);
     tailscale_mgr_start();
     mqtt_ha_start(net.mqtt_host, net.mqtt_port, net.mqtt_user, net.mqtt_pass, s_cmd_queue);
+    if (strncmp(net.mqtt_host, "100.", 4) == 0) {
+        snprintf(s_prime_host, sizeof s_prime_host, "%s", net.mqtt_host);
+        s_prime_port = net.mqtt_port;
+        xTaskCreate(mqtt_prime_task, "mqtt_prime", 4096, NULL, 3, NULL);
+    }
     web_ui_set_net(&net, net_from_nvs);
     esp_err_t web_err = web_ui_start(WEB_UI_DEFAULT_PORT, CFG_ADMIN_PASSWORD, web_status_cb, web_cfg_get_cb, web_cfg_set_cb);
     ESP_LOGI(TAG, "pagina web %s", web_err == ESP_OK ? "attiva" : "NON avviata");
