@@ -4,9 +4,19 @@ Tutte le modifiche rilevanti del progetto. Formato ispirato a [Keep a Changelog]
 
 ## [Non rilasciato]
 
+## [v0.11.1-tailscale] - 2026-12-25
+
 ### Aggiunto
 - `README.md`, licenza MIT e documentazione in `docs/`.
 - Note tecniche di sviluppo in `docs/NOTE_TECNICHE.md`.
+- Task `mqtt_prime` e funzione `tailscale_mgr_prime_peer()`: con un broker MQTT sulla tailnet (indirizzo `100.x`) preparano la sessione WireGuard prima di ogni tentativo di connessione, finché MQTT non è connesso.
+
+### Corretto
+- Il client MQTT non riusciva a collegarsi a un broker raggiungibile solo via Tailscale (`select() timeout`): MicroLink crea la sessione WireGuard con un nodo solo quando è l'altro a iniziare o quando si usa la sua API TCP, e i socket normali non la attivano.
+- Regione DERP di casa impostata a 4 (Francoforte) invece della 9 (Dallas): MicroLink apre un solo collegamento DERP e i pacchetti via relay arrivano solo ai nodi della stessa regione.
+
+### Verificato su hardware
+- Scheda collegata a un broker Mosquitto su un PC Windows in un'altra casa, via tailnet: MQTT connesso circa 24 s dopo l'avvio.
 
 ## [v0.11.0-tailscale] - 2026-12-21
 

@@ -37,6 +37,17 @@ La caduta del collegamento al server di controllo (osservata circa ogni minuto) 
 
 Il pulsante "Dimentica questo dispositivo" imposta un contrassegno: al riavvio successivo la scheda cancella le chiavi e i dati dei peer, e resta in `login_richiesto` finché non inserisci una chiave nuova. Il vecchio nodo **va eliminato a mano** dalla console Tailscale; altrimenti il nuovo nodo prende il suffisso `-1`.
 
+## Broker MQTT sulla tailnet
+
+Il termostato può collegarsi a un broker MQTT raggiungibile solo via Tailscale: basta inserire il suo indirizzo `100.x.y.z` come "Broker MQTT" nella pagina `/network`. Due particolarità di MicroLink da conoscere:
+
+- **Sessione WireGuard su richiesta.** MicroLink crea la sessione con un altro nodo solo quando è l'altro nodo a iniziare o quando si usa la sua API TCP/UDP. Il client MQTT usa socket normali e non la attiva: il pacchetto entra nel tunnel senza sessione e si perde (`select() timeout`). Per questo, con un broker `100.x`, il task `mqtt_prime` apre e chiude ogni 5 secondi una connessione con l'API di MicroLink, finché MQTT non è connesso.
+- **Regione DERP.** MicroLink apre un solo collegamento DERP, quello della regione di casa, e non misura la latenza. I nodi con cui la scheda parla tramite relay devono trovarsi nella stessa regione, altrimenti i pacchetti non arrivano. Nel firmware è impostata a 4 (Francoforte); per un'altra zona si cambia `CONFIG_ML_DERP_REGION` in `sdkconfig.defaults` (e in `sdkconfig`, se esiste già).
+
+Provato su hardware: scheda in una casa, broker Mosquitto su un PC Windows in un'altra, nella stessa tailnet. MQTT connesso circa 24 secondi dopo l'avvio.
+
+Se il broker gira su Windows: Tailscale deve restare collegato anche senza utente connesso (`tailscale set --unattended`), e il file delle password deve essere leggibile dall'utente di sistema (SYSTEM), altrimenti Mosquitto avviato come servizio o attività pianificata non parte (`Unable to open pwfile`).
+
 ## Dettagli tecnici
 
 - MicroLink è fissato a un commit preciso in `components/tailscale_mgr/idf_component.yml`.
@@ -53,6 +64,7 @@ Il pulsante "Dimentica questo dispositivo" imposta un contrassegno: al riavvio s
 | `CONFIG_LWIP_MAX_SOCKETS=16` | Il valore di default (10) si esaurisce con web server, MQTT e MicroLink: il web server segnala `httpd_accept_conn: error in accept (23)`. |
 | `CONFIG_MBEDTLS_HKDF_C=y` | Richiesto da MicroLink per la derivazione delle chiavi. |
 | `CONFIG_ML_OTA_ROLLBACK=n` | Vedi sopra. |
+| `CONFIG_ML_DERP_REGION=4` | Regione DERP di casa: Francoforte. Il valore predefinito (9, Dallas) è pensato per il Nord America. Vedi la sezione sul broker MQTT. |
 
 ## Risultati delle prove su hardware
 
