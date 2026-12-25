@@ -50,6 +50,7 @@ Non applicate (non servite finora): `MBEDTLS_EXTERNAL_MEM_ALLOC`, buffer TCP 32 
 - Nodo nuovo con chiave fresca dopo "Dimentica": registrazione ok, chiave rimossa dalla NVS, nuovo IP VPN.
 - Riavvio senza chiave: rientro automatico con lo stesso nodo e lo stesso IP.
 - Pagina web raggiungibile anche dall'IP VPN (WireGuard), con autenticazione.
+- Comandi MQTT: payload di `cmd/mode`, `cmd/preset` e `cmd/target` verificati nel codice e documentati in `docs/HOME_ASSISTANT.md`. Il target agisce sul preset attivo e fuori intervallo viene ignorato (`comando fuori limite, ignorato`). Dal Mac, `mosquitto_sub` sul broker Windows riceve `availability` e `state` ogni 3 s circa.
 - Broker Mosquitto su un PC Windows in un'altra casa, via tailnet (v0.11.1): `mqtt=ok` circa 24 s dopo l'avvio e stabile. Il primo tentativo a 1,5 s fallisce con "Host is unreachable" (il WiFi non ha ancora un IP) e riparte da solo; il percorso verso il portatile è poi diventato diretto.
 
 ## 6. Regole di sicurezza del progetto
@@ -74,7 +75,6 @@ Non applicate (non servite finora): `MBEDTLS_EXTERNAL_MEM_ALLOC`, buffer TCP 32 
 - Prova del broker sull'Home Assistant remoto (raggiungibile via tailnet): installare Mosquitto in loco e verificare dalla scheda il collegamento MQTT attraverso la VPN. Il collegamento della scheda a un broker via tailnet è già stato provato con un PC Windows (v0.11.1); su questo server la porta 1883 era raggiungibile, ma poi non ha più risposto.
 - Decidere come far arrivare i dati a Home Assistant quando il broker è quello Windows: la scheda pubblica su un solo broker alla volta (ponte tra i due broker, oppure un Home Assistant collegato al broker Windows).
 - Broker Windows: l'avvio automatico è affidato all'attività pianificata `Mosquitto broker` (utente SYSTEM); il servizio `mosquitto` è disattivato. Da verificare dopo un riavvio senza utente connesso (Tailscale è già impostato con `--unattended`).
-- Aggiungere a `docs/HOME_ASSISTANT.md` i payload esatti di `cmd/mode` e `cmd/target` (leggerli in `components/mqtt_ha/mqtt_ha.c`).
 - Scelta automatica della regione DERP in base alla latenza (oggi fissa a 4 in `sdkconfig.defaults`).
 - Foto e schermate in `docs/img/` e relativi riferimenti nel README.
 
