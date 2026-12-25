@@ -37,6 +37,12 @@ esp_err_t tailscale_mgr_forget_node(void);
 
 void tailscale_mgr_status(tailscale_status_t *st);
 
+/* Se host e' un indirizzo della tailnet (100.64.0.0/10) e Tailscale e' connesso, apre e chiude
+ * subito una connessione TCP verso host:port con l'API di MicroLink: serve a far creare la
+ * sessione WireGuard con quel nodo, che i socket normali (come quelli del client MQTT) non
+ * attivano. Blocca fino a ~12 s: chiamare da un task dedicato. true = connessione riuscita. */
+bool tailscale_mgr_prime_peer(const char *host, int port);
+
 /* URL di login interattivo (solo se stato = login_richiesto). E' una credenziale. */
 esp_err_t tailscale_mgr_login_url(char *buf, size_t len);
 
