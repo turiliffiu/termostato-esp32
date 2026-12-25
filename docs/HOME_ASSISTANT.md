@@ -49,6 +49,33 @@ mqtt_ha: connesso al broker
 
 Subito dopo l'avvio il primo tentativo può fallire con "Host is unreachable": il client parte prima che il WiFi abbia un IP e riprova da solo. In Home Assistant l'entità `climate` risulta disponibile.
 
+## Comandi MQTT e prove a mano
+
+I comandi sono testo semplice (non JSON), lungo al massimo 15 caratteri.
+
+| Topic | Payload valido | Effetto |
+|---|---|---|
+| `termostato_esp32_001/cmd/mode` | `heat` oppure `off` | Attiva o spegne il termostato; preset e temperature restano invariati |
+| `termostato_esp32_001/cmd/preset` | `comfort`, `eco` o `manual` | Cambia il preset attivo |
+| `termostato_esp32_001/cmd/target` | un numero, ad esempio `20.5` | Cambia la temperatura del **preset attivo** |
+
+Intervalli accettati per il target, in base al preset attivo: `comfort` 15–30 °C, `eco` 10–25 °C, `manual` 5–30 °C. Un valore fuori intervallo o un payload non riconosciuto viene ignorato (nel log: `comando fuori limite, ignorato` oppure `comando non valido ignorato`) e non viene sostituito da un valore predefinito. La scheda di Home Assistant permette 5–30 °C in ogni preset, quindi in `eco` una richiesta sotto i 10 o sopra i 25 gradi viene scartata senza avvisi.
+
+I comandi applicati vengono salvati nella memoria della scheda dopo un breve ritardo e restano dopo un riavvio.
+
+Per provarli senza Home Assistant servono i client Mosquitto (`mosquitto_pub` e `mosquitto_sub`). La password si digita al prompt, senza scriverla nel comando. In un terminale, per vedere lo stato che cambia:
+
+    read -rs "MP?Password MQTT: "; echo
+    mosquitto_sub -h HOST_BROKER -u termostato -P "$MP" -t 'termostato_esp32_001/state' -v
+
+In un secondo terminale (in bash il prompt di `read` si scrive con `-p "Password MQTT: " MP`), un comando alla volta:
+
+    read -rs "MP?Password MQTT: "; echo
+    mosquitto_pub -h HOST_BROKER -u termostato -P "$MP" -t 'termostato_esp32_001/cmd/target' -m '17.5'
+    unset MP
+
+Attenzione: i comandi agiscono sul termostato reale. Un target superiore alla temperatura misurata accende la caldaia: per le prove usa valori inferiori e, alla fine, rimetti quello di prima.
+
 ## Limitare l'utente ai soli topic del termostato (facoltativo)
 
 Con l'add-on Mosquitto si usa un file di controllo degli accessi (ACL). **Attenzione:** quando un file ACL è attivo, il broker nega l'accesso a ogni utente che non vi compare. Prima di attivarlo elenca tutti gli utenti e i dispositivi che usano il broker (Home Assistant, altri dispositivi MQTT), altrimenti smetteranno di funzionare.
